@@ -724,74 +724,75 @@ export const TABLE_SCRIPT = `
         });
     }
     
-    // Individual cell copy functionality
+    // Delegate cell actions so initialization is independent of table size.
     var container = document.getElementById(uniqueId);
-    if (container) {
-        // Get all table cells
-        var tableCells = container.querySelectorAll('.table-cell-with-copy');
-        
-        tableCells.forEach(function(cell) {
-            var copyButton = cell.querySelector('.cell-copy-btn');
-            var formatButton = cell.querySelector('.format-sql-btn');
-            var cellContent = cell.querySelector('.cell-content');
-            
-            // Store original content for reset
-            var originalContent = cellContent.innerHTML;
-            
-            // Handle cell click for expand/collapse (on the cell itself)
-            cell.addEventListener('click', function(e) {
-                // Don't toggle if clicking on buttons
-                if (e.target.classList.contains('cell-copy-btn') || 
-                    e.target.classList.contains('format-sql-btn')) {
-                    return;
-                }
-                
-                var isExpanded = cell.classList.contains('expanded');
-                
-                if (isExpanded) {
-                    // Collapsing - reset to original content
-                    cell.classList.remove('expanded');
-                    cellContent.innerHTML = originalContent;
-                    cellContent.classList.remove('formatted-sql');
-                    
-                    // Reset format button
-                    var formatBtn = cell.querySelector('.format-sql-btn');
-                    if (formatBtn) {
-                        formatBtn.textContent = 'Format';
-                        formatBtn.disabled = false;
-                    }
+    if (container && container.dataset.zCellInit !== '1') {
+        container.dataset.zCellInit = '1';
+        container.addEventListener('click', function(e) {
+            var cell, cellContent;
+            var copyBtn = e.target.closest('.cell-copy-btn');
+            if (copyBtn && container.contains(copyBtn)) {
+                e.stopPropagation();
+                cell = copyBtn.closest('.table-cell-with-copy');
+                var textToCopy = cell.getAttribute('data-raw') || cell.querySelector('.cell-content').textContent || '';
+
+                if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                    navigator.clipboard.writeText(textToCopy)
+                        .then(function() {
+                            showCellCopyFeedback(cell, true);
+                        })
+                        .catch(function() {
+                            fallbackCopy(textToCopy, cell);
+                        });
                 } else {
-                    // Expanding
-                    cell.classList.add('expanded');
+                    fallbackCopy(textToCopy, cell);
                 }
-            });
-            
-            // Handle copy button click
-            if (copyButton) {
-                copyButton.addEventListener('click', function(e) {
-                    e.stopPropagation();
-                    
-                    // Get the raw text from data attribute (original unformatted value)
-                    var textToCopy = cell.getAttribute('data-raw') || cellContent.textContent || '';
-                    
-                    // Copy to clipboard
-                    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-                        navigator.clipboard.writeText(textToCopy)
-                            .then(function() {
-                                showCellCopyFeedback(cell, true);
-                            })
-                            .catch(function() {
-                                fallbackCopy(textToCopy, cell);
-                            });
-                    } else {
-                        fallbackCopy(textToCopy, cell);
-                    }
-                });
+                return;
             }
-            
+
+            var formatBtn = e.target.closest('.format-sql-btn');
+            if (formatBtn && container.contains(formatBtn)) {
+                e.stopPropagation();
+                if (formatBtn.disabled) return;
+
+                cell = formatBtn.closest('.table-cell-with-copy');
+                cellContent = cell.querySelector('.cell-content');
+                if (cellContent.getAttribute('data-orig') === null) {
+                    cellContent.setAttribute('data-orig', cellContent.innerHTML);
+                }
+                var formattedSQL = formatSQL(cell.getAttribute('data-raw') || cellContent.textContent);
+                cellContent.innerHTML = '<pre style="margin:0;white-space:pre-wrap;font-family:inherit;">' +
+                    formattedSQL.replace(/</g, '&lt;').replace(/>/g, '&gt;') + '</pre>';
+                cellContent.classList.add('formatted-sql');
+                cell.classList.add('expanded');
+                formatBtn.textContent = 'Formatted';
+                formatBtn.disabled = true;
+                return;
+            }
+
+            cell = e.target.closest('.table-cell-with-copy');
+            if (!cell || !container.contains(cell)) return;
+
+            if (cell.classList.contains('expanded')) {
+                cell.classList.remove('expanded');
+                cellContent = cell.querySelector('.cell-content');
+                var orig = cellContent.getAttribute('data-orig');
+                if (orig !== null) {
+                    cellContent.innerHTML = orig;
+                    cellContent.removeAttribute('data-orig');
+                    cellContent.classList.remove('formatted-sql');
+                    var fb = cell.querySelector('.format-sql-btn');
+                    if (fb) {
+                        fb.textContent = 'Format';
+                        fb.disabled = false;
+                    }
+                }
+            } else {
+                cell.classList.add('expanded');
+            }
         });
     }
-    
+
     // Fallback copy method for individual cells
     function fallbackCopy(text, cell) {
         var textarea = document.createElement('textarea');
@@ -887,36 +888,7 @@ export const TABLE_SCRIPT = `
         }).join('\\n');
         
         return formatted;
-    }
-    
-    // Handle format button clicks
-    var formatButtons = container.querySelectorAll('.format-sql-btn');
-    formatButtons.forEach(function(btn) {
-        btn.addEventListener('click', function(e) {
-            e.stopPropagation();
-            
-            var cell = btn.closest('.table-cell-with-copy');
-            var cellContent = cell.querySelector('.cell-content');
-            var rawText = cell.getAttribute('data-raw') || cellContent.textContent;
-            
-            // Format the SQL
-            var formattedSQL = formatSQL(rawText);
-            
-            // Update the display
-            cellContent.innerHTML = '<pre style="margin:0;white-space:pre-wrap;font-family:inherit;">' + 
-                formattedSQL.replace(/</g, '&lt;').replace(/>/g, '&gt;') + '</pre>';
-            cellContent.classList.add('formatted-sql');
-            
-            // Expand the cell if not already expanded
-            if (!cell.classList.contains('expanded')) {
-                cell.classList.add('expanded');
-            }
-            
-            // Change button text
-            btn.textContent = 'Formatted';
-            btn.disabled = true;
-        });
-    });`;
+    }`;
 
 /** Shared row/schema card handlers, including browser-side clipboard logging. */
 export const CARD_SCRIPT = `    

@@ -49,6 +49,19 @@ describe('CellStatusProvider Test Suite', () => {
             assert.ok(keepLocalItem.text.includes('Keep Local'));
         });
 
+        it('shows structural resolution items (wired to note-level commands) on a structure conflict', async () => {
+            const cell = createMockCell({ status: 'READY', text: '%python\nprint("hello")\n' });
+            cell.notebook.metadata.structureConflict = true;
+            const items = await provider.provideCellStatusBarItems(cell as any) as vscode.NotebookCellStatusBarItem[];
+            assert.ok(Array.isArray(items));
+            assert.strictEqual(items.length, 3);
+            assert.ok(items[0].text.includes('Structure Changed'));
+            assert.ok(items[1].text.includes('Accept Remote (All)'));
+            assert.strictEqual((items[1].command as vscode.Command).command, 'zeppelin-vscode.acceptRemoteStructure');
+            assert.ok(items[2].text.includes('Keep Local (All)'));
+            assert.strictEqual((items[2].command as vscode.Command).command, 'zeppelin-vscode.keepLocalStructure');
+        });
+
         it('shows warning item when cell status is 404', async () => {
             const cell = createMockCell({ status: 404 });
             const items = await provider.provideCellStatusBarItems(cell as any);

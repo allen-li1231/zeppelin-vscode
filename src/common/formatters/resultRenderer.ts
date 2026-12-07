@@ -45,7 +45,7 @@ export function renderStructuredResultAsHtml(
     }
 
     if (isDataFrameSchema(data)) {
-        const card = formatDataFrameSchemaAsCard(data);
+        const card = formatDataFrameSchemaAsCard(data, outputId);
         if (card) {
             return card;
         }

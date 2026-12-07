@@ -233,6 +233,31 @@ export class ExecutionManager
         this._mapInterpreterQueue.clear();
 	}
 
+    private _serializeOutputs(
+        outs: readonly vscode.NotebookCellOutput[] | undefined
+    ): string {
+        if (!outs || outs.length === 0) { return ''; }
+        try {
+            const decoder = new TextDecoder();
+            return outs.map((o: vscode.NotebookCellOutput) =>
+                (o.items ?? []).map(
+                    (it: vscode.NotebookCellOutputItem) => it.mime + '' + decoder.decode(it.data)
+                ).join('')
+            ).join('');
+        } catch (err) {
+            logger.debug("_serializeOutputs failed", err);
+            // Unserializable -> treat as a unique value so we never falsely skip.
+            return `__err_${outs.length}_${Math.random()}`;
+        }
+    }
+
+    private _outputsEqual(
+        a: readonly vscode.NotebookCellOutput[] | undefined,
+        b: readonly vscode.NotebookCellOutput[] | undefined
+    ): boolean {
+        return this._serializeOutputs(a) === this._serializeOutputs(b);
+    }
+
     private _cancelToken(execution: ZeppelinExecution)
     {
         if (this.kernel.isNoteSyncing(execution.cell.notebook))
@@ -430,7 +455,7 @@ export class ExecutionManager
             try
             {
                 const cellOutput = parseParagraphResultToCellOutput(
-                    paragraph.results, pbText
+                    paragraph.results, pbText, execution.cell.metadata?.id ?? ''
                 );
 
                 // need to explicitly call clearOutput
@@ -637,6 +662,10 @@ export class ExecutionManager
 
         execution.start(Date.now());
         this.registerTrackExecution(execution);
+        // Clear stale output before the new run renders, so a re-execution
+        // tears down the previous output (e.g. a Bokeh embed) instead of
+        // replacing a live one.
+        await execution.clearOutput();
 
         // Awaits happen only after registration — any concurrent path
         // will see the execution in the map and bail out.
@@ -763,6 +792,7 @@ export class ExecutionManager
         });
         execution.start(Date.now());
         this.registerTrackExecution(execution);
+        await execution.clearOutput();
 
         try
         {
@@ -820,6 +850,17 @@ export class ExecutionManager
             return;
         }
 
+        // An already-finished cell whose displayed output already matches the
+        // server needs no work: re-running the execution lifecycle churns VS
+        // Code execution state and re-applying output recreates the output DOM
+        // (collapsing expanded tables / Bokeh plots) on every sync. Output is
+        // deterministic, so equal bytes reliably means "unchanged".
+        const serverStatus = serverCell?.metadata?.status;
+        const isTerminal = serverStatus !== "RUNNING" && serverStatus !== "PENDING";
+        if (isTerminal && this._outputsEqual(cell.outputs, serverCell?.outputs)) {
+            return;
+        }
+
         let startTime: number | undefined = execution?.startTime;
 
         // Race guard: a concurrent _doExecutionSync/_doExecutionAsync
@@ -860,23 +901,27 @@ export class ExecutionManager
             this.registerTrackExecution(newExecution);
         }
 
-        if ((serverCell?.metadata?.status !== "RUNNING")
-            && (serverCell?.metadata?.status !== "PENDING"))
+        if (isTerminal)
         {
             this.unregisterTrackExecution(newExecution);
-            if (serverCell?.outputs)
+            try
             {
-                await newExecution.replaceOutput(serverCell?.outputs);
+                if (serverCell?.outputs)
+                {
+                    await newExecution.replaceOutput(serverCell?.outputs);
+                }
+                else
+                {
+                    await newExecution.clearOutput();
+                }
             }
-            else
+            finally
             {
-                await newExecution.clearOutput();
+                newExecution.end(
+                    cell.metadata.status !== "ERROR",
+                    parseZeppelinDate(cell.metadata.dateFinished) ?? Date.now()
+                );
             }
-
-            newExecution.end(
-                cell.metadata.status !== "ERROR",
-                parseZeppelinDate(cell.metadata.dateFinished) ?? Date.now()
-            );
         }
         else
         {

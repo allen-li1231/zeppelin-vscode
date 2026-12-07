@@ -27,6 +27,22 @@ export function parseLogLevel(value: string | undefined): LogLevel {
     }
 }
 
+function safeStringify(value: unknown): string {
+    if (typeof value === 'string') { return value; }
+    try {
+        const seen = new WeakSet<object>();
+        return JSON.stringify(value, (_key, item) => {
+            if (typeof item === 'object' && item !== null) {
+                if (seen.has(item)) { return '[Circular]'; }
+                seen.add(item);
+            }
+            return item;
+        }) ?? String(value);
+    } catch {
+        try { return String(value); } catch { return '[unserializable]'; }
+    }
+}
+
 class Logger {
     private _channel: vscode.OutputChannel | undefined;
     private _level: LogLevel = LogLevel.Info;
@@ -53,7 +69,7 @@ class Logger {
         const prefix = LOG_LEVEL_NAMES[level];
         const timestamp = new Date().toISOString();
         const formatted = args.length > 0
-            ? `[${timestamp}] [${prefix}] ${msg} ${args.map(a => typeof a === 'string' ? a : JSON.stringify(a)).join(' ')}`
+            ? `[${timestamp}] [${prefix}] ${msg} ${args.map(safeStringify).join(' ')}`
             : `[${timestamp}] [${prefix}] ${msg}`;
 
         // Write to VS Code Output panel

@@ -113,6 +113,20 @@ describe('isPythonSparkDataFrame (df.show() ascii table)', () => {
     it('rejects ordinary multi-line text', () => {
         expect(isPythonSparkDataFrame('line one\nline two\nline three')).toBe(false);
     });
+
+    it('renders df.show() as a real HTML table, not a card view', () => {
+        const longShow = [
+            '+---+----+',
+            '| id|name|',
+            '+---+----+',
+            '|  1|   a|',
+            '|  2|   b|',
+            '+---+----+',
+        ].join('\n');
+        const html = formatTableOutputAsHtml(longShow, 'df-1') ?? '';
+        expect(html).toContain('<table');
+        expect(html).toContain('name');
+    });
 });
 
 describe('formatTableOutputAsHtml', () => {
@@ -161,5 +175,45 @@ describe('formatTableOutput (NotebookCellOutputItem entrypoint)', () => {
     it('returns an output item for table data', () => {
         const item = formatTableOutput('a\tb\nc\td');
         expect(item).toBeTruthy();
+    });
+});
+
+describe('table script performance shape', () => {
+    // Guards the perf fix: cell actions must be handled by ONE delegated,
+    // idempotent listener — never one listener per cell (O(cells) on every
+    // re-render, which VS Code does on each poll tick).
+    it('uses a guarded delegated listener, not per-cell listeners', async () => {
+        const { TABLE_SCRIPT } = await import('../../common/formatters/assets');
+        expect(TABLE_SCRIPT).toContain("container.dataset.zCellInit");
+        expect(TABLE_SCRIPT).toContain("container.addEventListener('click'");
+        // no eager per-cell listener attachment
+        expect(TABLE_SCRIPT).not.toContain('forEach(function(cell)');
+        expect(TABLE_SCRIPT).not.toMatch(/querySelectorAll\('\.format-sql-btn'\)/);
+    });
+});
+
+describe('deterministic output rendering', () => {
+    it.each([
+        ['tab-separated table', 'a\tb\nc\td', 'zeppelin-table-'],
+        ['df.show() table', '+---+\n| id|\n+---+\n|  1|\n+---+', 'zeppelin-table-'],
+        ['schema card', 'DataFrame[id: int, name: string]', ''],
+        ['single Row card', 'Row(id=1)', ''],
+        ['Row collection cards', '[Row(id=1), Row(id=2)]', ''],
+    ])('renders byte-identical HTML for the same %s', (_, data, prefix) => {
+        const html = formatTableOutputAsHtml(data, 'paragraph-0');
+        expect(html).toContain(`id="${prefix}paragraph-0"`);
+        if (prefix === 'zeppelin-table-') {
+            expect(html).toContain('download="zeppelin_data.csv"');
+        }
+        expect(formatTableOutputAsHtml(data, 'paragraph-0')).toBe(html);
+        expect(formatTableOutputAsHtml(data, 'paragraph-1')).toContain(`id="${prefix}paragraph-1"`);
+    });
+
+    it('renders byte-identical enhanced text with its paragraph ID', () => {
+        const options = { outputId: 'paragraph-text' };
+        const text = 'hello\nworld';
+        const first = formatTextOutput(text, options);
+        expect(new TextDecoder().decode(first.data)).toContain('id="paragraph-text"');
+        expect(formatTextOutput(text, options).data).toEqual(first.data);
     });
 });

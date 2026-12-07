@@ -1,8 +1,9 @@
 import * as vscode from 'vscode';
 import { TextEncoder } from 'util';
-import { escapeHtml } from './escape';
+import { escapeHtml, jsonForInlineScript } from './escape';
 
 export interface TextFormatOptions {
+    outputId?: string;
     showWhitespace?: boolean;
     maxLines?: number;
     collapsible?: boolean;
@@ -17,6 +18,7 @@ export function formatTextOutput(
     options: TextFormatOptions = {}
 ): vscode.NotebookCellOutputItem {
     const {
+        outputId,
         showWhitespace = false,  // Changed default to false for cleaner initial view
         maxLines = 50,
         collapsible = true,
@@ -31,7 +33,7 @@ export function formatTextOutput(
 
     const lines = formattedText.split('\n');
     const isLongOutput = lines.length > maxLines;
-    const uniqueId = `text-output-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+    const uniqueId = outputId ?? 'text-output';
 
     // Generate HTML with whitespace visualization
     const html = `
@@ -262,8 +264,8 @@ ${formatTextLines(lines, showWhitespace, isLongOutput && collapsible ? maxLines 
 
 <script>
 (function() {
-    var uniqueId = '${uniqueId}';
-    var originalText = ${JSON.stringify(formattedText)};
+    var uniqueId = ${jsonForInlineScript(uniqueId)};
+    var originalText = ${jsonForInlineScript(formattedText)};
     var lines = originalText.split('\\n');
     var isLongOutput = ${isLongOutput};
     var maxLines = ${maxLines};
@@ -275,6 +277,8 @@ ${formatTextLines(lines, showWhitespace, isLongOutput && collapsible ? maxLines 
     var toggleExpandBtn = document.getElementById('toggle-expand-' + uniqueId);
     var copyBtn = document.getElementById('copy-btn-' + uniqueId);
     var expandMsg = document.getElementById('expand-msg-' + uniqueId);
+    if (!content || content.dataset.zTextInit === '1') { return; }
+    content.dataset.zTextInit = '1';
     
     var state = {
         showWhitespace: ${showWhitespace},
@@ -296,16 +300,7 @@ ${formatTextLines(lines, showWhitespace, isLongOutput && collapsible ? maxLines 
         for (var i = 0; i < linesToShow.length; i++) {
             var line = lines[i];
             var lineNum = i + 1;
-            var formattedLine = line;
-            
-            if (showWs) {
-                // Visualize tabs
-                formattedLine = formattedLine.replace(/\\t/g, '<span class="ws-tab">→   </span>');
-                // Visualize multiple spaces (2 or more)
-                formattedLine = formattedLine.replace(/  /g, '<span class="ws-space">·</span> ');
-            }
-            
-            formattedLine = escapeHtml(line);
+            var formattedLine = escapeHtml(line);
             if (showWs) {
                 formattedLine = formattedLine.replace(/\\t/g, '<span class="ws-tab">→   </span>');
                 formattedLine = formattedLine.replace(/  /g, '<span class="ws-space">·</span> ');

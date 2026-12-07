@@ -40,6 +40,44 @@ export class CellStatusProvider implements vscode.NotebookCellStatusBarItemProvi
             this._setCell.add(cell);
             const items: vscode.NotebookCellStatusBarItem[] = [];
 
+            // Note-level structural conflict: per-cell text resolution cannot
+            // clear it, so offer the whole-note structural resolution instead.
+            // Wired on every cell so the action is always reachable.
+            if (cell.notebook.metadata.structureConflict && !this.kernel.isEditLocked()) {
+                const indicator = new vscode.NotebookCellStatusBarItem(
+                    '$(diff) Structure Changed',
+                    vscode.NotebookCellStatusBarAlignment.Right,
+                );
+                indicator.tooltip = 'Notebook structure differs from the server. Resolve for the whole note.';
+                items.push(indicator);
+
+                const acceptRemoteStruct = new vscode.NotebookCellStatusBarItem(
+                    '$(cloud-download) Accept Remote (All)',
+                    vscode.NotebookCellStatusBarAlignment.Right,
+                );
+                acceptRemoteStruct.command = <vscode.Command> {
+                    title: '$(cloud-download) Accept Remote (All)',
+                    command: 'zeppelin-vscode.acceptRemoteStructure',
+                    arguments: [cell.notebook],
+                };
+                acceptRemoteStruct.tooltip = 'Rebuild this notebook to match the server (adopt the server structure)';
+                items.push(acceptRemoteStruct);
+
+                const keepLocalStruct = new vscode.NotebookCellStatusBarItem(
+                    '$(cloud-upload) Keep Local (All)',
+                    vscode.NotebookCellStatusBarAlignment.Right,
+                );
+                keepLocalStruct.command = <vscode.Command> {
+                    title: '$(cloud-upload) Keep Local (All)',
+                    command: 'zeppelin-vscode.keepLocalStructure',
+                    arguments: [cell.notebook],
+                };
+                keepLocalStruct.tooltip = 'Push the local structure to the server (delete/reorder to match local)';
+                items.push(keepLocalStruct);
+
+                return items;
+            }
+
             // Show sync conflict indicator if present
             if (cell.metadata.syncConflict !== undefined
                 && !this.kernel.isEditLocked()
