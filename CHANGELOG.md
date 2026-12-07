@@ -435,3 +435,25 @@ Selectively salvages and re-implements the sound parts of #33 on top of the curr
 ### Changed
 - Substantial plain-text cell output (multi-line / long) now renders through the enhanced text formatter (HTML) instead of a plain `text/plain` item; output shown while a progress bar is live stays plain text. This only affects display — notebook serialization persists `metadata.results` (the original server data), not rendered output, so it cannot corrupt saved notebooks.
 
+
+
+## [0.2.31] - 2026-12-07
+
+Hardening of the 0.2.30 output rendering, plus execution/interpreter fixes. The headline issue: rendered cell output (tables, DataFrames, HTML/Bokeh plots, enhanced text) collapsed on every sync and when re-executed.
+
+### Fixed
+- **Cell output no longer collapses on periodic sync.** Formatter HTML embedded non-deterministic element ids (`Date.now()`/`Math.random()`) and a timestamped CSV download filename, so identical results produced different bytes on every render — VS Code then recreated the output DOM each poll tick, resetting expanded tables and destroying one-shot client embeds such as BokehJS plots. Output is now fully deterministic (element ids derived from paragraph id + message index; stable CSV filename), and `resumeExecutionStatus` skips re-applying unchanged output for already-finished cells instead of re-running the execution lifecycle every sync.
+- **Cell output no longer collapses when a cell is re-executed.** The cell's output is cleared when a (re-)execution starts, so the new result renders into a clean DOM rather than replacing a live embed.
+- **Executions could get stuck "executing" forever.** Two causes: (1) the logger serialized arguments with `JSON.stringify`, which threw `Converting circular structure to JSON` for any argument referencing the kernel (e.g. a `ZeppelinExecution`), aborting the status/sync path — logging is now circular-safe; (2) `resumeExecutionStatus` could skip `end()` if an awaited `replaceOutput` rejected — `end()` is now guaranteed via `try/finally`.
+- **`%spark.pyspark` and other grouped sub-interpreters were forced to the wrong cell language** (e.g. Scala). `autoDetectCellLanguage` resolved the interpreter *group* before the full id; it now resolves the full sub-interpreter first (`%spark.pyspark` → Python, `%spark.sql` → SQL, `%spark.r` → R) and falls back to the group.
+- **`df.show()` output** rendered as a per-row card/"schema" view; it now renders as a proper HTML table.
+- Hardened the enhanced text-output widget against the same inline-`<script>` injection/breakage already fixed for tables (data embedded via `jsonForInlineScript`).
+- False and unresolvable **"Remote Changed"** sync conflicts.
+
+### Performance
+- Table output now uses a single delegated, idempotent click handler instead of attaching two listeners to every cell (previously re-run on every poll tick), making the Expand/Collapse/Copy/CSV controls responsive regardless of table size.
+
+### Chore
+- Consolidated the composite TypeScript project-reference setup into a single `tsconfig.json` and removed stale Vitest-era VS Code debug tasks/launch config, so **Run Extension** (F5) no longer reports phantom `TS6202`/`TS6305` problems or a missing `watch-tests` script.
+- Added a demo GIF to the README.
+
