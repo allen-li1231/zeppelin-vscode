@@ -405,39 +405,6 @@ describe('ExecutionManager Test Suite', () => {
             // A new execution should have been created (old one was resolved)
             assert.ok(newExecution === undefined || newExecution !== oldExecution);
         });
-
-        it('skips re-rendering identical output on repeated syncs (preserves UI state)', async () => {
-            const cell = createMockCell({ id: 'para_dedup', status: 'FINISHED' });
-            (cell.metadata as any).dateStarted = new Date().toISOString();
-            (cell.metadata as any).dateFinished = new Date().toISOString();
-
-            // Count underlying replaceOutput calls across all executions.
-            let replaceCount = 0;
-            const origCreate = kernel._controller.createNotebookCellExecution;
-            kernel._controller.createNotebookCellExecution = (c: any) => {
-                const exec = origCreate(c);
-                const origReplace = exec.replaceOutput.bind(exec);
-                exec.replaceOutput = (...args: any[]) => { replaceCount++; return origReplace(...args); };
-                return exec;
-            };
-
-            const serverCell = new vscode.NotebookCellData(
-                vscode.NotebookCellKind.Code, '%python\\nx\\n', 'python'
-            );
-            serverCell.metadata = { id: 'para_dedup', status: 'FINISHED' };
-            serverCell.outputs = [
-                new vscode.NotebookCellOutput([
-                    vscode.NotebookCellOutputItem.text('<table>same</table>', 'text/html')
-                ])
-            ];
-
-            await manager.resumeExecutionStatus(cell as any, serverCell);
-            await manager.resumeExecutionStatus(cell as any, serverCell);
-
-            // The second sync has identical output and must be skipped,
-            // so the output DOM (and its expand state) is left intact.
-            assert.strictEqual(replaceCount, 1);
-        });
     });
 
     // ── trackExecution ──────────────────────────────────────────────────────

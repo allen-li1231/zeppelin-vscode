@@ -200,7 +200,6 @@ export class ExecutionManager
     private _mapInterpreterQueue = new Map<
         string, Mutex
     >();
-    private _mapLastOutputSig = new Map<string, string>();
 
     private _timerTrackExecution?: ReturnType<typeof setTimeout>;
 
@@ -232,47 +231,7 @@ export class ExecutionManager
         this.unscheduleTracking();
         this._mapTrackExecution.clear();
         this._mapInterpreterQueue.clear();
-        this._mapLastOutputSig.clear();
 	}
-
-    private _outputSignature(
-        outputs: vscode.NotebookCellOutput | readonly vscode.NotebookCellOutput[]
-    ): string | undefined {
-        try {
-            const arr: readonly vscode.NotebookCellOutput[] 
-                = Array.isArray(outputs)
-                    ? outputs
-                    : [outputs as vscode.NotebookCellOutput];
-            const decoder = new TextDecoder();
-            return arr.map((o: vscode.NotebookCellOutput) =>
-                (o.items ?? []).map(
-                    (it: vscode.NotebookCellOutputItem) => 
-                        it.mime + ':' + decoder.decode(it.data)
-                ).join('\u0001')
-            ).join('\u0002');
-        } catch (err) {
-            logger.debug("_outputSignature failed", err);
-            return undefined;
-        }
-    }
-
-    // Replace a cell's output only when it actually changed, so a redundant
-    // periodic re-render does not reset client-side UI state (e.g. expanded
-    // table rows). Purely a UI-update short-circuit — no execution-state change.
-    private async _replaceOutputIfChanged(
-        execution: ZeppelinExecution,
-        outputs: vscode.NotebookCellOutput | readonly vscode.NotebookCellOutput[]
-    ): Promise<void> {
-        const pid: string | undefined = execution.cell.metadata?.id;
-        const sig = this._outputSignature(outputs);
-        if (pid !== undefined && sig !== undefined && this._mapLastOutputSig.get(pid) === sig) {
-            return;
-        }
-        if (pid !== undefined && sig !== undefined) {
-            this._mapLastOutputSig.set(pid, sig);
-        }
-        await execution.replaceOutput(outputs as any);
-    }
 
     private _cancelToken(execution: ZeppelinExecution)
     {
@@ -478,13 +437,11 @@ export class ExecutionManager
                 // when the output is empty.
                 if (cellOutput.length === 0)
                 {
-                    { const _pid = execution.cell.metadata?.id; if (_pid !== undefined) { this._mapLastOutputSig.delete(_pid); } }
                     execution.clearOutput();
                 }
                 else
                 {
-                    await this._replaceOutputIfChanged(
-                        execution,
+                    execution.replaceOutput(
                         new vscode.NotebookCellOutput(cellOutput)
                     );
                 }
@@ -857,7 +814,7 @@ export class ExecutionManager
             );
             if (serverCell?.outputs)
             {
-                await this._replaceOutputIfChanged(execution, serverCell.outputs);
+                await execution.replaceOutput(serverCell.outputs);
             }
             this.registerTrackExecution(execution);
             return;
@@ -909,11 +866,10 @@ export class ExecutionManager
             this.unregisterTrackExecution(newExecution);
             if (serverCell?.outputs)
             {
-                await this._replaceOutputIfChanged(newExecution, serverCell?.outputs);
+                await newExecution.replaceOutput(serverCell?.outputs);
             }
             else
             {
-                { const _pid = newExecution.cell.metadata?.id; if (_pid !== undefined) { this._mapLastOutputSig.delete(_pid); } }
                 await newExecution.clearOutput();
             }
 
@@ -927,7 +883,7 @@ export class ExecutionManager
             // Still sync remote outputs for RUNNING/PENDING cells
             if (serverCell?.outputs)
             {
-                await this._replaceOutputIfChanged(newExecution, serverCell.outputs);
+                await newExecution.replaceOutput(serverCell.outputs);
             }
             this.registerTrackExecution(newExecution);
         }
