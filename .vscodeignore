@@ -11,3 +11,4 @@ webpack.config.js
 **/*.map
 **/*.ts
 example/**
+visual_demo.gif

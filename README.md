@@ -3,6 +3,8 @@
 A [Visual Studio Code](https://code.visualstudio.com/) extension that provides basic notebook support for language kernels in [Zeppelin Notebooks](https://zeppelin.apache.org/). This is _**NOT a Zeppelin Server or language kernel**_--you must have a Zeppelin Server 0.8.0 or afterwards for notebooks to run properly in VS Code.
 Currently the extension development does not consider notebook permission, version control and cron job. If you believe these are important, please fire an issue.
 
+![Zeppelin VS Code extension demo — running paragraphs with rich table, DataFrame, and HTML output rendering](https://raw.githubusercontent.com/allen-li1231/zeppelin-vscode/main/visual_demo.gif)
+
 ## Features
 * Zeppelin notebook file rendered in VS Code, just like Juypter Notebook does.
 * Paragraph runnable (either in sequence or in parallel) in notebook, by communicating with Zeppelin server.
