@@ -298,6 +298,16 @@
         "command": "zeppelin-vscode.acceptRemoteCell",
         "title": "Zeppelin: Accept Remote Cell Version",
         "enablement": "resourceExtname == .zpln"
+      },
+      {
+        "command": "zeppelin-vscode.keepLocalStructure",
+        "title": "Zeppelin: Resolve Structure Conflict — Keep Local (push to server)",
+        "enablement": "resourceExtname == .zpln"
+      },
+      {
+        "command": "zeppelin-vscode.acceptRemoteStructure",
+        "title": "Zeppelin: Resolve Structure Conflict — Accept Remote (pull from server)",
+        "enablement": "resourceExtname == .zpln"
       }
     ],
     "menus": {
@@ -329,6 +339,14 @@
         },
         {
           "command": "zeppelin-vscode.acceptRemoteCell",
+          "when": "resourceExtname == .zpln"
+        },
+        {
+          "command": "zeppelin-vscode.keepLocalStructure",
+          "when": "resourceExtname == .zpln"
+        },
+        {
+          "command": "zeppelin-vscode.acceptRemoteStructure",
           "when": "resourceExtname == .zpln"
         }
       ]

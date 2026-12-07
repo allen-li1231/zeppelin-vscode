@@ -11,7 +11,7 @@ import { EXTENSION_NAME,
     getProxy,
     getVersion } from '../common/common';
 import { RELOAD_GENERATION } from '../common/notebookReload';
-import { classifyStructuralChange } from '../common/reconciliation';
+import { classifyStructuralChange, StructuralChange } from '../common/reconciliation';
 import { logger } from '../common/logger';
 import { CellStatusProvider } from '../component/cellStatusBar';
 import { NoteData,
@@ -54,7 +54,10 @@ export class ZeppelinKernel
         vscode.NotebookDocument, number
     >();
     private _mapNotebookMetadataPatch = new Map<vscode.NotebookCell, { [key: string]: any }>();
-    private _mapUpdateParagraph = new Map<vscode.NotebookCell, { requestTime: number, baseText: string }>();
+    // baseText is undefined when no trustworthy content base is known yet, which
+    // the push path treats conservatively (a text divergence becomes a conflict
+    // rather than a silent overwrite). A genuinely empty base is the string "".
+    private _mapUpdateParagraph = new Map<vscode.NotebookCell, { requestTime: number, baseText: string | undefined }>();
     // Session bases are independent of pending pushes and survive cell replacement.
     private _revisionBases = new WeakMap<vscode.NotebookDocument, Map<string, string>>();
     private _structureBases = new WeakMap<vscode.NotebookDocument, string[]>();
@@ -90,7 +93,6 @@ export class ZeppelinKernel
         // Metadata-bearing batches include resets. Pending signals are global:
         // another document's edit cannot consume them or authorize a deletion.
         const ambiguous = this._pendingReloads.size > 0 || event.metadata !== undefined
-            || this._editWithoutParagraphUpdateDepth > 0
             || event.contentChanges.some(change => change.addedCells.length > 0);
         this.settleNotebookReload(event.metadata?.[RELOAD_GENERATION]);
         if (!allowDelete || ambiguous || note.isClosed || note.metadata.structureConflict) {
@@ -182,7 +184,10 @@ export class ZeppelinKernel
             this._unregisterParagraphUpdateDirect(cell);
             return;
         }
-        if (local !== remote) {
+        // Never overwrite local text that still carries an unresolved conflict
+        // (e.g. a cell left flagged by a failed Keep Local push). Preserving it
+        // and clearing the marker lets the next sync re-push the local version.
+        if (local !== remote && cell.metadata.syncConflict === undefined) {
             const edit = new vscode.WorkspaceEdit();
             edit.replace(cell.document.uri,
                 new vscode.Range(0, 0, Number.MAX_SAFE_INTEGER, 0), remote);
@@ -195,6 +200,64 @@ export class ZeppelinKernel
         await this.updateCellMetadata(cell, paragraph);
         this._setBase(cell, remote);
         this._unregisterParagraphUpdateDirect(cell);
+    }
+
+    /**
+     * Single source of truth for structural classification. Computes the note's
+     * base/local/server paragraph ids the same way for every caller and defers
+     * to classifyStructuralChange. Memoizes the structural base when absent.
+     * Caller must hold _updateMutex.
+     */
+    private _classifyNoteStructure(
+        note: vscode.NotebookDocument,
+        serverParagraphs: readonly ParagraphData[]
+    ): StructuralChange {
+        const baseIds = this._structureBases.get(note)
+            ?? note.metadata.paragraphs?.map((p: ParagraphData) => p.id);
+        if (baseIds && !this._structureBases.has(note)) { this._structureBases.set(note, [...baseIds]); }
+        const serverIds = serverParagraphs.map(p => p.id);
+        // Recognize the creation ID write-back window before classifying structure.
+        const localIds = note.getCells().map((c, index) => c.metadata.id
+            ?? (c.document.getText() === serverParagraphs[index]?.text
+                ? serverParagraphs[index]?.id : undefined));
+        return classifyStructuralChange(baseIds, localIds, serverIds);
+    }
+
+    /**
+     * Sole writer of note.structureConflict and the structural per-cell
+     * syncConflict. Always writes the current classification so a stale conflict
+     * self-heals once divergence resolves. Caller must hold _updateMutex and be
+     * inside an editWithoutParagraphUpdate.
+     */
+    private async _writeStructureConflict(
+        note: vscode.NotebookDocument,
+        serverMap: Map<string, ParagraphData>,
+        conflict: boolean
+    ): Promise<void> {
+        const wasConflict = note.metadata.structureConflict;
+        await this.updateNoteMetadata(note, { structureConflict: conflict });
+        if (!conflict) { return; }
+        if (!wasConflict) {
+            // Fire-and-forget: never await a dialog while holding _updateMutex /
+            // _editMutex. The chosen resolution command acquires the update mutex
+            // after this writer releases it, so there is no deadlock.
+            void vscode.window.showWarningMessage(
+                'Notebook structure differs from the server. Automatic pushes are paused. Choose how to resolve:',
+                'Keep Local', 'Accept Remote'
+            ).then(choice => {
+                if (choice === 'Keep Local') {
+                    void vscode.commands.executeCommand('zeppelin-vscode.keepLocalStructure', note);
+                } else if (choice === 'Accept Remote') {
+                    void vscode.commands.executeCommand('zeppelin-vscode.acceptRemoteStructure', note);
+                }
+            });
+        }
+        for (const cell of note.getCells()) {
+            const serverParagraph = serverMap.get(cell.metadata.id);
+            if (serverParagraph !== undefined && !cell.metadata.resolvingDiff) {
+                await this.updateCellMetadata(cell, { syncConflict: serverParagraph });
+            }
+        }
     }
 
     public async reconcilePolledCell(cell: vscode.NotebookCell) {
@@ -736,10 +799,11 @@ export class ZeppelinKernel
             if (!this._mapUpdateParagraph.has(cell))
             {
                 // Snapshot the server text at registration time so we can
-                // detect independent server-side changes before pushing.
+                // detect independent server-side changes before pushing. Keep an
+                // unknown base as undefined so the push path stays conservative.
                 this._mapUpdateParagraph.set(cell, {
                     requestTime: Date.now(),
-                    baseText: this._baseText(cell) ?? ''
+                    baseText: this._baseText(cell)
                 });
             }
         });
@@ -777,6 +841,27 @@ export class ZeppelinKernel
     {
         logger.debug("_unregisterParagraphUpdateDirect", cell);
         return this._mapUpdateParagraph.delete(cell);
+    }
+
+    /**
+     * Keep a cell queued for a later poll retry without acquiring _updateMutex
+     * (caller MUST already hold it). Used when a push is deferred mid-operation
+     * so a directly-invoked (unregistered) update is replayed rather than lost.
+     */
+    private _ensureRetryRegistered(cell: vscode.NotebookCell)
+    {
+        if (!this._isLiveCell(cell) || this._mapUpdateParagraph.has(cell)) { return; }
+        // Seed the content base the same way registerParagraphUpdate does, so a
+        // deferred direct push does not later treat an unknown base as empty and
+        // overwrite an independent server change.
+        if (this._baseText(cell) === undefined && typeof cell.metadata.text === 'string'
+            && cell.document.getText() !== cell.metadata.text) {
+            this._setBase(cell, cell.metadata.text);
+        }
+        this._mapUpdateParagraph.set(cell, {
+            requestTime: Date.now(),
+            baseText: this._baseText(cell)
+        });
     }
 
     public async updatePollingParagraphsDirect() {
@@ -1073,14 +1158,7 @@ export class ZeppelinKernel
         await this.editWithoutParagraphUpdate(async () =>
         {
             if (note.isClosed || deletionChanged()) { return; }
-            // Recognize the creation ID write-back window before classifying structure.
-            const localIds = note.getCells().map((c, index) => c.metadata.id
-                ?? (c.document.getText() === serverParagraphs[index]?.text
-                    ? serverParagraphs[index]?.id : undefined));
-            const baseIds = this._structureBases.get(note)
-                ?? note.metadata.paragraphs?.map((p: ParagraphData) => p.id);
-            if (baseIds && !this._structureBases.has(note)) { this._structureBases.set(note, [...baseIds]); }
-            const structuralConflict = classifyStructuralChange(baseIds, localIds, serverIds) === 'conflict';
+            const structuralConflict = this._classifyNoteStructure(note, serverParagraphs) === 'conflict';
 
             // Build lookup: local cell id → NotebookCell
             let localCellMap = new Map<string, vscode.NotebookCell>();
@@ -1092,12 +1170,9 @@ export class ZeppelinKernel
                 }
             }
 
-            const wasStructureConflict = note.metadata.structureConflict;
-            await this.updateNoteMetadata(note, { structureConflict: structuralConflict });
-            if (structuralConflict && !wasStructureConflict) {
-                vscode.window.showWarningMessage('Notebook structure changed remotely. Cells were preserved and automatic pushes paused. Reconcile paragraph order/removals, then sync again.');
-            }
+            await this._writeStructureConflict(note, serverParagraphMap, structuralConflict);
             // --- Phase 1: In-place updates for matched cells ---
+            // Structural-conflict flagging is handled by _writeStructureConflict.
             let resumePromises: Promise<void>[] = [];
             for (let cell of note.getCells())
             {
@@ -1106,11 +1181,7 @@ export class ZeppelinKernel
 
                 let serverCellData = parseParagraphToCellData(serverParagraph);
 
-                if (structuralConflict) {
-                    if (!cell.metadata.resolvingDiff) {
-                        await this.updateCellMetadata(cell, { syncConflict: serverParagraph });
-                    }
-                } else {
+                if (!structuralConflict) {
                     await this._reconcileCell(cell, serverParagraph);
                 }
 
@@ -1179,6 +1250,9 @@ export class ZeppelinKernel
                 {
                     if (cell.metadata.id === paragraphId)
                     {
+                        // Seed the content base so an edit made before the next
+                        // poll does not flag a conflict against the inserted text.
+                        this._setBase(cell, serverParagraphMap.get(paragraphId)?.text ?? '');
                         if (this._executionManager)
                         {
                             resumePromises.push(
@@ -1234,11 +1308,12 @@ export class ZeppelinKernel
         delete meta.resolvingDiff;
         serverCellData.metadata = meta;
 
-        let replaceRange = new vscode.NotebookRange(cell.index, cell.index + 1);
-
         await this.editWithoutParagraphUpdate(async () =>
         {
             if (!this._isLiveCell(cell)) { return; }
+            // Compute the range from the live cell here: a removal while we
+            // waited for the edit lock could have shifted its index.
+            const replaceRange = new vscode.NotebookRange(cell.index, cell.index + 1);
             if (await this.replaceNoteCells(cell.notebook, replaceRange, [serverCellData])) {
                 this._setBase(cell, conflict.text ?? "");
             }
@@ -1286,10 +1361,137 @@ export class ZeppelinKernel
         catch (err)
         {
             logger.error("acceptLocalCell: error pushing local text to server", err);
+            // Restore the conflict marker so the user keeps the Keep Local /
+            // Accept Remote recovery controls after a failed push.
+            await this.editWithoutParagraphUpdate(async () => {
+                if (this._isLiveCell(cell) && cell.metadata.syncConflict === undefined) {
+                    await this.updateCellMetadata(cell, { syncConflict: remote });
+                }
+            });
             vscode.window.showErrorMessage(
                 `Failed to push local changes to server: ${err instanceof Error ? err.message : err}`
             );
         }
+        });
+    }
+
+    /**
+     * Resolve a note-level structural conflict by ADOPTING the server structure:
+     * rebuild the local notebook to exactly match the server's paragraph set,
+     * order, and text, then clear the conflict. Discards local structural edits.
+     */
+    public async resolveStructureAcceptRemote(note: vscode.NotebookDocument) {
+        return this._updateMutex.runExclusive(async () => {
+            // Re-check under the lock: a stale warning button or palette command
+            // must not rebuild a note whose conflict has already been resolved.
+            if (note.isClosed || typeof note.metadata?.id !== 'string'
+                || !note.metadata.structureConflict) { return; }
+            const serverNote = await this.getNoteInfo(note);
+            if (!serverNote || note.isClosed) { return; }
+            // A missing paragraph list is not evidence of an empty notebook —
+            // only an explicit array is. Abort rather than erase the local cells.
+            if (!Array.isArray(serverNote.paragraphs)) {
+                logger.warn('resolveStructureAcceptRemote: server returned no paragraph list; aborting');
+                vscode.window.showWarningMessage(
+                    'Could not read the server notebook structure. Resolution aborted to avoid data loss.');
+                return;
+            }
+            const serverParagraphs = serverNote.paragraphs;
+            const serverCells = serverParagraphs.map(parseParagraphToCellData);
+            let replaced = false;
+            await this.editWithoutParagraphUpdate(async () => {
+                if (note.isClosed) { return; }
+                const fullRange = new vscode.NotebookRange(0, note.getCells().length);
+                if (!await this.replaceNoteCells(note, fullRange, serverCells)) { return; }
+                replaced = true;
+                this._revisionBases.set(note,
+                    new Map(serverParagraphs.map(p => [p.id, p.text ?? ''])));
+                this._structureBases.set(note, serverParagraphs.map(p => p.id));
+                await this.updateNoteMetadata(note, { ...serverNote, structureConflict: false });
+            });
+            if (replaced) { logger.info('resolveStructureAcceptRemote: adopted server structure'); }
+            else { logger.warn('resolveStructureAcceptRemote: replace failed; conflict left set'); }
+        });
+    }
+
+    /**
+     * Resolve a note-level structural conflict by KEEPING the local structure:
+     * delete server paragraphs absent locally, create local-only cells, reorder
+     * the server to the local order, push local text, then clear the conflict.
+     */
+    public async resolveStructureKeepLocal(note: vscode.NotebookDocument) {
+        return this._updateMutex.runExclusive(async () => {
+            const noteId = note.metadata?.id;
+            const service = this._service;
+            // Re-check under the lock: a stale warning button or palette command
+            // must not mutate the server for a note that is no longer conflicted.
+            if (note.isClosed || typeof noteId !== 'string' || !service
+                || !note.metadata.structureConflict) { return; }
+            const ok = (res: any) => res !== undefined && !(res instanceof AxiosError)
+                && (typeof res.status !== 'number' || (res.status >= 200 && res.status < 300));
+            const serverNote = await this.getNoteInfo(note);
+            if (!serverNote || note.isClosed) { return; }
+            const serverIds = new Set((serverNote.paragraphs ?? []).map(p => p.id));
+            const localIds = new Set(note.getCells()
+                .map(c => c.metadata.id).filter((id): id is string => typeof id === 'string'));
+            let allOk = true;
+
+            // 1. Delete server paragraphs that no longer exist locally.
+            for (const id of serverIds) {
+                if (!localIds.has(id)) { allOk = ok(await service.deleteParagraph(noteId, id)) && allOk; }
+            }
+            // 2. (Re)create local cells with no matching server paragraph — both
+            //    brand-new cells (id === undefined) and cells the server deleted
+            //    (id absent from the server). createParagraph assigns a fresh id.
+            for (const cell of note.getCells()) {
+                const id = cell.metadata.id;
+                if (id === undefined || !serverIds.has(id)) {
+                    try { await this.createParagraph(cell); }
+                    catch (err) { allOk = false; logger.warn('resolveStructureKeepLocal: create failed', err); }
+                }
+            }
+            // 3. Reorder the server to match the local order (ids now current).
+            const orderedCells = note.getCells();
+            for (let i = 0; i < orderedCells.length; i++) {
+                const id = orderedCells[i].metadata.id;
+                if (typeof id === 'string') { allOk = ok(await service.moveParagraphToIndex(noteId, id, i)) && allOk; }
+            }
+            // 4. Push local text so the server content matches local. On success
+            //    updateParagraphText records the confirmed base; a failed push
+            //    leaves that cell unresolved rather than faking a clean base.
+            const pushed = new Set<string>();
+            for (const cell of orderedCells) {
+                const id = cell.metadata.id;
+                if (typeof id === 'string') {
+                    try { await this.updateParagraphText(cell); pushed.add(id); }
+                    catch (err) { allOk = false; logger.warn('resolveStructureKeepLocal: text push failed', err); }
+                }
+            }
+            // 5. Clear markers only for cells whose push was confirmed, and clear
+            //    the note-level flag only when every mutation succeeded, so an
+            //    unresolved cell is never silently treated as reconciled.
+            await this.editWithoutParagraphUpdate(async () => {
+                if (note.isClosed) { return; }
+                for (const cell of note.getCells()) {
+                    const id = cell.metadata.id;
+                    if (typeof id === 'string' && pushed.has(id)
+                        && (cell.metadata.syncConflict !== undefined
+                            || cell.metadata.resolvingDiff !== undefined)) {
+                        await this.removeCellMetadata(cell, ['syncConflict', 'resolvingDiff']);
+                    }
+                }
+                if (allOk) {
+                    this._structureBases.set(note, note.getCells()
+                        .map(c => c.metadata.id).filter((id): id is string => typeof id === 'string'));
+                    await this.updateNoteMetadata(note, { structureConflict: false });
+                }
+            });
+            if (allOk) { logger.info('resolveStructureKeepLocal: pushed local structure'); }
+            else {
+                logger.warn('resolveStructureKeepLocal: some operations failed; conflict left set');
+                vscode.window.showWarningMessage(
+                    'Some paragraphs could not be pushed to the server. Try resolving again or check the connection.');
+            }
         });
     }
 
@@ -1443,21 +1645,45 @@ export class ZeppelinKernel
                 return;
             }
 
-            const structureBase = this._structureBases.get(cell.notebook)
-                ?? cell.notebook.metadata.paragraphs?.map((p: ParagraphData) => p.id);
-            if (structureBase) {
-                const freshNote = await this.getNoteInfo(cell.notebook);
-                if (!freshNote || !this._isLiveCell(cell)) { return; }
-                const ids = (freshNote.paragraphs ?? []).map(p => p.id);
-                if (JSON.stringify(ids) !== JSON.stringify(structureBase)) {
+            const note = cell.notebook;
+            const hasBase = this._structureBases.has(note) || note.metadata.paragraphs !== undefined;
+            // Mirror syncNote via the shared classifier: only a genuine conflict
+            // pauses pushes. Remote-only additions and in-flight local deletions
+            // are not conflicts, so skip while a deletion is registered. Id-less
+            // cells also classify here so a reorder already visible on the server
+            // is caught before the create adopts it as the new base.
+            if (hasBase && (this._pendingDeletions.get(note)?.size ?? 0) === 0) {
+                const freshNote = await this.getNoteInfo(note);
+                if (!freshNote || !this._isLiveCell(cell)) { this._ensureRetryRegistered(cell); return; }
+                if ((this._pendingDeletions.get(note)?.size ?? 0) > 0) { this._ensureRetryRegistered(cell); return; }
+                const serverParagraphs = freshNote.paragraphs ?? [];
+                if (this._classifyNoteStructure(note, serverParagraphs) === 'conflict') {
+                    const serverMap = new Map(serverParagraphs.map(p => [p.id, p]));
+                    let wrote = false;
                     await this.editWithoutParagraphUpdate(async () => {
-                        if (!this._isLiveCell(cell)) { return; }
-                        await this.updateNoteMetadata(cell.notebook, { structureConflict: true });
-                        const remote = freshNote.paragraphs?.find(p => p.id === cell.metadata.id);
-                        if (remote) { await this.updateCellMetadata(cell, { syncConflict: remote }); }
+                        // Re-check under the edit lock: a deletion registered while
+                        // we waited must not be latched behind a stale conflict.
+                        if (!this._isLiveCell(cell)
+                            || (this._pendingDeletions.get(note)?.size ?? 0) > 0) { return; }
+                        await this._writeStructureConflict(note, serverMap, true);
+                        wrote = true;
                     });
+                    // Bailed on a deletion registered while waiting — replay rather
+                    // than drop a directly-invoked (unregistered) cell.
+                    if (!wrote) { this._ensureRetryRegistered(cell); }
                     return;
                 }
+            }
+
+            // A deletion in flight shifts local indices and the structure. Defer
+            // every push — including id-less creation, so a reorder already on the
+            // server is classified on retry instead of silently adopted as the new
+            // base — until it settles. Register for retry first: a directly-invoked
+            // (cellReplaced/cellAdded) cell is not yet in the poll map, so a bare
+            // return would drop it.
+            if ((this._pendingDeletions.get(note)?.size ?? 0) > 0) {
+                this._ensureRetryRegistered(cell);
+                return;
             }
 
             // create corresponding paragraph when a cell is newly created
@@ -1475,7 +1701,7 @@ export class ZeppelinKernel
                 }
             }
             // check if cell index has changed
-            else if (cell.index !== 
+            else if (cell.index !==
                 (cell.notebook.metadata.paragraphs ?? []).findIndex(
                     (paragraph: ParagraphData) => paragraph.id === cell.metadata.id))
             {
@@ -1508,7 +1734,10 @@ export class ZeppelinKernel
                 // side locking or optimistic concurrency (e.g. ETags),
                 // which the Zeppelin REST API does not currently support.
                 let mapEntry = this._mapUpdateParagraph.get(cell);
-                let baseText = this._baseText(cell) ?? mapEntry?.baseText ?? '';
+                // Only a tracked session/registration base is trustworthy. With
+                // none, a text divergence is treated as a conflict rather than
+                // overwriting an independent server change (e.g. a remote clear).
+                let base = this._baseText(cell) ?? mapEntry?.baseText;
 
                 let freshRes = await this.getService()?.getParagraphInfo(
                     cell.notebook.metadata.id, cell.metadata.id
@@ -1521,7 +1750,7 @@ export class ZeppelinKernel
                     let serverText = serverParagraph.text ?? '';
                     let localText = cell.document.getText();
 
-                    if (serverText !== baseText && localText !== serverText)
+                    if (localText !== serverText && (base === undefined || serverText !== base))
                     {
                         // Server changed independently — flag conflict
                         // instead of pushing.

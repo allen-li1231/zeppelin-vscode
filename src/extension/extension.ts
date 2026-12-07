@@ -244,6 +244,30 @@ export async function activate(context: vscode.ExtensionContext) {
 	context.subscriptions.push(disposable);
 
 
+	// Resolve a note-level structural conflict by keeping the local structure
+	// (push local to the server).
+	disposable = vscode.commands.registerCommand(
+		'zeppelin-vscode.keepLocalStructure',
+		async (note?: vscode.NotebookDocument) => {
+			const target = note ?? vscode.window.activeNotebookEditor?.notebook;
+			if (target) { await kernel.resolveStructureKeepLocal(target); }
+		}
+	);
+	context.subscriptions.push(disposable);
+
+
+	// Resolve a note-level structural conflict by adopting the server structure
+	// (pull server into the local notebook).
+	disposable = vscode.commands.registerCommand(
+		'zeppelin-vscode.acceptRemoteStructure',
+		async (note?: vscode.NotebookDocument) => {
+			const target = note ?? vscode.window.activeNotebookEditor?.notebook;
+			if (target) { await kernel.resolveStructureAcceptRemote(target); }
+		}
+	);
+	context.subscriptions.push(disposable);
+
+
 	disposable = vscode.workspace.onDidOpenNotebookDocument(async note => {
         // Initial open has no removals, but must settle its serializer signal.
         kernel.settleNotebookReload(note.metadata[RELOAD_GENERATION]);
@@ -320,8 +344,11 @@ export async function activate(context: vscode.ExtensionContext) {
 			}
 		}
 
-		// add or remove paragraph on remote
-		for (let contentChange of event.contentChanges) {
+		// add or remove paragraph on remote.
+		// Skip while an edit lock is held: the added cells come from our own
+		// programmatic edits (sync insertions, structural Accept Remote rebuild),
+		// and must not be pushed back to the server or re-executed as user edits.
+		for (let contentChange of (kernel.isEditLocked() ? [] : event.contentChanges)) {
 			// cell language change behavior in VS Code: remove original cell,
 			// and add (inplace) a new cell having the requested language id
 			for (let [cellAdded, cellRemoved] of

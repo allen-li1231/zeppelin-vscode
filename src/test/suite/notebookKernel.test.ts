@@ -564,6 +564,27 @@ describe('ZeppelinKernel Test Suite', () => {
 
             (vscode.window as any).showErrorMessage = origShowError;
         });
+
+        it('restores the conflict marker after a failed push', async () => {
+            const origShowError = vscode.window.showErrorMessage;
+            (vscode.window as any).showErrorMessage = () => Promise.resolve(undefined);
+
+            kernel = new ZeppelinKernel(context, createMockService({
+                getParagraphInfo: async () => ({ data: { body: { id: 'para_001', text: 'remote text' } } }),
+                updateParagraphText: async () => { throw new Error('Network fail'); },
+            }));
+            const cell: any = createMockCell({ syncConflict: { text: 'remote text' } });
+            vi.spyOn(kernel, 'updateCellMetadata').mockImplementation(async (c: any, patch: any) => {
+                Object.assign(c.metadata, patch); return true;
+            });
+            vi.spyOn(kernel, 'removeCellMetadata').mockImplementation(async (c: any, keys: string[]) => {
+                for (const k of keys) { delete c.metadata[k]; } return true;
+            });
+            await kernel.acceptLocalCell(cell);
+            assert.notStrictEqual(cell.metadata.syncConflict, undefined);
+
+            (vscode.window as any).showErrorMessage = origShowError;
+        });
     });
 
     // ── updatePollingParagraphsDirect ────────────────────────────────────
@@ -830,6 +851,292 @@ describe('ZeppelinKernel Test Suite', () => {
         });
     });
 
+    describe('updateParagraph structure detection (poll path)', () => {
+        const LOCAL_TEXT = '%python\nprint("hello")\n';
+
+        function setupPoll(serverParagraphs: any[], baseIds: string[], extraCellIds: string[] = []) {
+            const getInfo = vi.fn(async () => ({ data: { body: { paragraphs: serverParagraphs } } }));
+            kernel = new ZeppelinKernel(context, createMockService({
+                getInfo,
+                getParagraphInfo: async (_n: string, id: string) =>
+                    ({ data: { body: { id, text: LOCAL_TEXT, status: 'READY' } } }),
+            }));
+            const note: any = {
+                metadata: { id: 'n1', paragraphs: serverParagraphs.map(p => ({ id: p.id })) },
+                isClosed: false,
+            };
+            const makeCell = (id: string, index: number) => {
+                const c: any = createMockCell({ id, index, text: LOCAL_TEXT });
+                c.notebook = note;
+                return c;
+            };
+            const cellA = makeCell('A', 0);
+            const cells = [cellA, ...extraCellIds.map((id, i) => makeCell(id, i + 1))];
+            note.getCells = () => cells;
+            (kernel as any)._structureBases.set(note, baseIds);
+            vi.spyOn(kernel, 'updateNoteMetadata').mockImplementation(async (_n: any, patch: any) => {
+                Object.assign(note.metadata, patch); return true;
+            });
+            vi.spyOn(kernel, 'updateCellMetadata').mockImplementation(async (c: any, patch: any) => {
+                Object.assign(c.metadata, patch); return true;
+            });
+            return { note, cells, cellA, getInfo };
+        }
+
+        it('does not flag a conflict for remote-only additions', async () => {
+            const { note, cellA } = setupPoll(
+                [{ id: 'A', text: LOCAL_TEXT }, { id: 'B', text: 'added remotely' }], ['A']);
+            await kernel.updateParagraph(cellA);
+            assert.notStrictEqual(note.metadata.structureConflict, true);
+            assert.strictEqual(cellA.metadata.syncConflict, undefined);
+        });
+
+        it('flags every matched cell on a genuine structural conflict (reorder)', async () => {
+            const { note, cells, cellA } = setupPoll(
+                [{ id: 'B', text: LOCAL_TEXT }, { id: 'A', text: LOCAL_TEXT }], ['A', 'B'], ['B']);
+            await kernel.updateParagraph(cellA);
+            assert.strictEqual(note.metadata.structureConflict, true);
+            assert.notStrictEqual(cells[0].metadata.syncConflict, undefined);
+            assert.notStrictEqual(cells[1].metadata.syncConflict, undefined);
+        });
+
+        it('skips the structure check while a deletion is in flight', async () => {
+            // Server (getInfo) would reorder to a conflict, but a registered
+            // deletion must pause the check entirely — getInfo is never fetched.
+            const { note, cellA, getInfo } = setupPoll(
+                [{ id: 'B', text: LOCAL_TEXT }, { id: 'A', text: LOCAL_TEXT }], ['A', 'B'], ['B']);
+            note.metadata.paragraphs = [{ id: 'A' }, { id: 'B' }]; // keep local index aligned
+            (kernel as any)._pendingDeletions.set(note, new Set(['X']));
+            await kernel.updateParagraph(cellA);
+            assert.strictEqual(getInfo.mock.calls.length, 0);
+            assert.notStrictEqual(note.metadata.structureConflict, true);
+            assert.strictEqual(cellA.metadata.syncConflict, undefined);
+        });
+
+        it('defers an id-less cell for retry if a deletion registers during the note fetch', async () => {
+            const { note, cellA } = setupPoll(
+                [{ id: 'A', text: LOCAL_TEXT }], ['A']);
+            const create = vi.spyOn(kernel, 'createParagraph').mockResolvedValue({} as any);
+            delete cellA.metadata.id; // brand-new local cell, not yet on the server
+            // A deletion of another cell registers while the structure fetch is in flight.
+            (kernel.getService() as any).getInfo = async () => {
+                (kernel as any)._pendingDeletions.set(note, new Set(['other']));
+                return { data: { body: { paragraphs: [{ id: 'A', text: LOCAL_TEXT }] } } };
+            };
+            await kernel.updateParagraph(cellA);
+            assert.strictEqual(create.mock.calls.length, 0);          // deferred, not created now
+            assert.strictEqual(kernel.hasPendingParagraphUpdate(cellA), true); // kept for retry
+        });
+
+        it('defers (and keeps for retry) an existing cell while a deletion is in flight', async () => {
+            const { note, cellA } = setupPoll(
+                [{ id: 'A', text: LOCAL_TEXT }], ['A']);
+            note.metadata.paragraphs = [{ id: 'z' }, { id: 'A' }]; // cellA.index 0 ≠ server index 1
+            const move = vi.fn(async () => ({}));
+            (kernel.getService() as any).moveParagraphToIndex = move;
+            (kernel as any)._pendingDeletions.set(note, new Set(['z']));
+            await kernel.updateParagraph(cellA); // reached directly, not via the poll map
+            assert.strictEqual(move.mock.calls.length, 0);
+            assert.strictEqual(kernel.hasPendingParagraphUpdate(cellA), true);
+        });
+
+        it('flags a pre-existing remote reorder before creating an id-less cell', async () => {
+            const { note, cells } = setupPoll(
+                [{ id: 'B', text: LOCAL_TEXT }, { id: 'A', text: LOCAL_TEXT }], ['A', 'B'], ['B']);
+            const newCell: any = createMockCell({ index: 1, text: 'brand new' });
+            delete newCell.metadata.id;
+            newCell.notebook = note;
+            note.getCells = () => [cells[0], newCell, cells[1]]; // local A, new, B
+            const create = vi.spyOn(kernel, 'createParagraph').mockResolvedValue({} as any);
+            await kernel.updateParagraph(newCell);
+            assert.strictEqual(create.mock.calls.length, 0);     // creation paused on conflict
+            assert.strictEqual(note.metadata.structureConflict, true);
+        });
+
+        it('defers an id-less create behind an already-pending deletion (no silent base adoption)', async () => {
+            const { note, cells } = setupPoll(
+                [{ id: 'B', text: LOCAL_TEXT }, { id: 'A', text: LOCAL_TEXT }], ['A', 'B'], ['B']);
+            const newCell: any = createMockCell({ index: 2, text: 'brand new' });
+            delete newCell.metadata.id;
+            newCell.notebook = note;
+            note.getCells = () => [cells[0], cells[1], newCell];
+            const create = vi.spyOn(kernel, 'createParagraph').mockResolvedValue({} as any);
+            (kernel as any)._pendingDeletions.set(note, new Set(['D'])); // deletion already queued
+            await kernel.updateParagraph(newCell);
+            assert.strictEqual(create.mock.calls.length, 0);               // not created now
+            assert.strictEqual(kernel.hasPendingParagraphUpdate(newCell), true); // queued for retry
+        });
+
+        it('keeps a direct id-less cell for retry when it bails on a mid-wait deletion', async () => {
+            const { note, cells } = setupPoll(
+                [{ id: 'B', text: LOCAL_TEXT }, { id: 'A', text: LOCAL_TEXT }], ['A', 'B'], ['B']);
+            const newCell: any = createMockCell({ index: 1, text: 'brand new' });
+            delete newCell.metadata.id;
+            newCell.notebook = note;
+            note.getCells = () => [cells[0], newCell, cells[1]]; // conflict (reorder) classification
+            // A deletion registers while the conflict writer waits for the edit lock,
+            // so the write is skipped — the cell must still be queued for retry.
+            (kernel as any).editWithoutParagraphUpdate = async (fn: any) => {
+                (kernel as any)._pendingDeletions.set(note, new Set(['z']));
+                return fn();
+            };
+            await kernel.updateParagraph(newCell);
+            assert.strictEqual(note.metadata.structureConflict, undefined); // write skipped
+            assert.strictEqual(kernel.hasPendingParagraphUpdate(newCell), true); // replayed, not dropped
+        });
+
+        it('flags a conflict instead of overwriting a server clear when no base is known', async () => {
+            const { note, cellA } = setupPoll([{ id: 'A', text: LOCAL_TEXT }], ['A']);
+            note.metadata.paragraphs = [{ id: 'A' }]; // index aligned → no move branch
+            // Server independently cleared the paragraph; cellA has no tracked base.
+            (kernel.getService() as any).getParagraphInfo = async () => ({ data: { body: { id: 'A', text: '' } } });
+            const push = vi.fn(async () => ({ data: { body: {} } }));
+            (kernel.getService() as any).updateParagraphText = push;
+            await kernel.updateParagraph(cellA);
+            assert.notStrictEqual(cellA.metadata.syncConflict, undefined); // conflict, not silent push
+            assert.strictEqual(push.mock.calls.length, 0);
+        });
+
+        it('retry-registration keeps an unknown base unknown (not coerced to empty)', async () => {
+            const { note, cellA } = setupPoll([{ id: 'A', text: LOCAL_TEXT }], ['A']);
+            (kernel as any)._pendingDeletions.set(note, new Set(['X'])); // force the deferral path
+            await kernel.updateParagraph(cellA); // defers + registers for retry
+            assert.strictEqual(kernel.hasPendingParagraphUpdate(cellA), true);
+            assert.strictEqual((kernel as any)._mapUpdateParagraph.get(cellA).baseText, undefined);
+        });
+
+        it('pushes a local-only edit when a recorded empty base still matches the server', async () => {
+            const { note, cellA } = setupPoll([{ id: 'A', text: '' }], ['A']);
+            note.metadata.paragraphs = [{ id: 'A' }];
+            cellA.metadata.config = { lineNumbers: false }; // updateParagraphConfig reads config
+            (kernel as any)._setBase(cellA, ''); // synced empty cell: base is a defined ''
+            (kernel.getService() as any).getParagraphInfo = async () => ({ data: { body: { id: 'A', text: '' } } });
+            const push = vi.fn(async () => ({ data: { body: {} } }));
+            (kernel.getService() as any).updateParagraphText = push;
+            await kernel.updateParagraph(cellA); // local text differs from empty server, base='' matches server
+            assert.strictEqual(cellA.metadata.syncConflict, undefined); // not a conflict
+            assert.strictEqual(push.mock.calls.length, 1);              // local edit pushed
+        });
+    });
+
+    describe('structural conflict resolution', () => {
+        function setupStructure(serverParagraphs: any[]) {
+            const deleteParagraph = vi.fn(async () => ({ status: 200 }));
+            const moveParagraphToIndex = vi.fn(async () => ({}));
+            const updateParagraphText = vi.fn(async () => ({ data: { body: {} } }));
+            kernel = new ZeppelinKernel(context, createMockService({
+                getInfo: async () => ({ data: { body: { paragraphs: serverParagraphs } } }),
+                deleteParagraph, moveParagraphToIndex, updateParagraphText,
+            }));
+            const note: any = { metadata: { id: 'n1', structureConflict: true }, isClosed: false };
+            const makeCell = (id: string, i: number) => {
+                const c: any = createMockCell({ id, index: i, text: `t-${id}` });
+                c.notebook = note; return c;
+            };
+            vi.spyOn(kernel, 'updateNoteMetadata').mockImplementation(async (_n: any, patch: any) => {
+                Object.assign(note.metadata, patch); return true;
+            });
+            vi.spyOn(kernel, 'updateCellMetadata').mockImplementation(async (c: any, patch: any) => {
+                Object.assign(c.metadata, patch); return true;
+            });
+            vi.spyOn(kernel, 'removeCellMetadata').mockImplementation(async (c: any, keys: string[]) => {
+                for (const k of keys) { delete c.metadata[k]; } return true;
+            });
+            vi.spyOn(kernel, 'replaceNoteCells').mockResolvedValue(true);
+            return { note, makeCell, deleteParagraph, moveParagraphToIndex };
+        }
+
+        it('keepLocal deletes server-only paragraphs, reorders, and clears the conflict', async () => {
+            const { note, makeCell, deleteParagraph, moveParagraphToIndex } = setupStructure(
+                [{ id: 'A', text: 't-A' }, { id: 'B', text: 't-B' }, { id: 'orphan', text: 'x' }]);
+            const cells = [makeCell('A', 0), makeCell('B', 1)];
+            note.getCells = () => cells;
+            await kernel.resolveStructureKeepLocal(note);
+            assert.deepStrictEqual(deleteParagraph.mock.calls.map((c: any[]) => c[1]), ['orphan']);
+            assert.strictEqual(moveParagraphToIndex.mock.calls.length, 2);
+            assert.strictEqual(note.metadata.structureConflict, false);
+        });
+
+        it('acceptRemote rebuilds local from the server and clears the conflict', async () => {
+            const { note } = setupStructure([{ id: 'B', text: 't-B' }, { id: 'A', text: 't-A' }]);
+            note.getCells = () => [];
+            await kernel.resolveStructureAcceptRemote(note);
+            assert.strictEqual(vi.mocked(kernel.replaceNoteCells).mock.calls.length, 1);
+            assert.strictEqual(note.metadata.structureConflict, false);
+        });
+
+        it('keepLocal recreates a cell the server deleted (id absent remotely)', async () => {
+            const { note, makeCell } = setupStructure([{ id: 'A', text: 't-A' }]); // server lost B
+            const cells = [makeCell('A', 0), makeCell('B', 1)];
+            note.getCells = () => cells;
+            const create = vi.spyOn(kernel, 'createParagraph').mockResolvedValue({} as any);
+            await kernel.resolveStructureKeepLocal(note);
+            assert.strictEqual(create.mock.calls.length, 1); // B recreated on the server
+            assert.strictEqual(note.metadata.structureConflict, false);
+        });
+
+        it('keepLocal leaves the conflict set when a text push fails', async () => {
+            const { note, makeCell } = setupStructure([{ id: 'A', text: 't-A' }]);
+            const cells = [makeCell('A', 0)];
+            note.getCells = () => cells;
+            (kernel.getService() as any).updateParagraphText = async () => { throw new Error('net'); };
+            const origWarn = vscode.window.showWarningMessage;
+            (vscode.window as any).showWarningMessage = () => Promise.resolve(undefined);
+            await kernel.resolveStructureKeepLocal(note);
+            (vscode.window as any).showWarningMessage = origWarn;
+            assert.strictEqual(note.metadata.structureConflict, true); // not silently reconciled
+        });
+
+        it('does nothing when the note is no longer in structural conflict', async () => {
+            const { note, makeCell, deleteParagraph } = setupStructure([{ id: 'A', text: 't-A' }, { id: 'orphan', text: 'x' }]);
+            note.metadata.structureConflict = false; // already resolved elsewhere
+            const cells = [makeCell('A', 0)];
+            note.getCells = () => cells;
+            await kernel.resolveStructureKeepLocal(note);
+            assert.strictEqual(deleteParagraph.mock.calls.length, 0); // no server mutation
+        });
+
+        it('acceptRemote aborts (no erase) when the server omits the paragraph list', async () => {
+            const { note } = setupStructure([]);
+            (kernel.getService() as any).getInfo = async () => ({ data: { body: { id: 'n1' } } }); // no paragraphs
+            note.getCells = () => [];
+            const origWarn = vscode.window.showWarningMessage;
+            (vscode.window as any).showWarningMessage = () => Promise.resolve(undefined);
+            await kernel.resolveStructureAcceptRemote(note);
+            (vscode.window as any).showWarningMessage = origWarn;
+            assert.strictEqual(vi.mocked(kernel.replaceNoteCells).mock.calls.length, 0); // not erased
+            assert.strictEqual(note.metadata.structureConflict, true); // not cleared
+        });
+    });
+
+    describe('_reconcileCell conflict preservation', () => {
+        it('does not overwrite local text while an unresolved syncConflict remains', async () => {
+            kernel = new ZeppelinKernel(context, createMockService());
+            const cell: any = createMockCell({ id: 'A', text: 'local', syncConflict: { text: 'server' } });
+            cell.notebook.getCells = () => [cell];
+            (kernel as any)._setBase(cell, 'local'); // local === base
+            vi.spyOn(kernel, 'removeCellMetadata').mockResolvedValue(true);
+            vi.spyOn(kernel, 'updateCellMetadata').mockResolvedValue(true);
+            const applySpy = vi.spyOn(vscode.workspace, 'applyEdit').mockResolvedValue(true);
+            await (kernel as any)._reconcileCell(cell, { id: 'A', text: 'server' });
+            assert.strictEqual(applySpy.mock.calls.length, 0); // local preserved, no overwrite
+            applySpy.mockRestore();
+        });
+
+        it('fast-forwards a clean (unconflicted) cell to the server version', async () => {
+            kernel = new ZeppelinKernel(context, createMockService());
+            const cell: any = createMockCell({ id: 'A', text: 'local' }); // no syncConflict
+            cell.notebook.getCells = () => [cell];
+            (kernel as any)._setBase(cell, 'local'); // local === base, remote differs
+            vi.spyOn(kernel, 'removeCellMetadata').mockResolvedValue(true);
+            vi.spyOn(kernel, 'updateCellMetadata').mockResolvedValue(true);
+            const applySpy = vi.spyOn(vscode.workspace, 'applyEdit').mockResolvedValue(true);
+            await (kernel as any)._reconcileCell(cell, { id: 'A', text: 'server' });
+            assert.strictEqual(applySpy.mock.calls.length, 1); // overwrote with server
+            applySpy.mockRestore();
+        });
+    });
+
     describe('explicit paragraph deletion', () => {
         function setupDeletion() {
             let paragraphs = [{ id: 'deleted', text: 'base', status: 'READY' }];
@@ -964,10 +1271,19 @@ describe('ZeppelinKernel Test Suite', () => {
             });
         }
 
-        it('suppresses programmatic removals under the edit guard', async () => {
+        it('deletes a user removal that coincides with a concurrent edit guard', async () => {
             const { event, remove } = setupDeletion();
-            await kernel.editWithoutParagraphUpdate(() => kernel.handleNotebookRemovals(event));
-            assert.strictEqual(remove.mock.calls.length, 0);
+            // A background editWithoutParagraphUpdate (e.g. a metadata write) is in
+            // flight when the user's deletion event arrives. Removal-only events are
+            // always genuine user deletions, so the deletion must still reach the
+            // server rather than being silently dropped.
+            (kernel as any)._editWithoutParagraphUpdateDepth++;
+            try {
+                await kernel.handleNotebookRemovals(event);
+            } finally {
+                (kernel as any)._editWithoutParagraphUpdateDepth--;
+            }
+            assert.strictEqual(remove.mock.calls.length, 1);
         });
 
         it('captures IDs synchronously and deduplicates queued deletion intent', async () => {
