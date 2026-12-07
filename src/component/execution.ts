@@ -662,6 +662,10 @@ export class ExecutionManager
 
         execution.start(Date.now());
         this.registerTrackExecution(execution);
+        // Clear stale output before the new run renders, so a re-execution
+        // tears down the previous output (e.g. a Bokeh embed) instead of
+        // replacing a live one.
+        await execution.clearOutput();
 
         // Awaits happen only after registration — any concurrent path
         // will see the execution in the map and bail out.
@@ -788,6 +792,7 @@ export class ExecutionManager
         });
         execution.start(Date.now());
         this.registerTrackExecution(execution);
+        await execution.clearOutput();
 
         try
         {
