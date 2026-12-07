@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import { TextEncoder } from 'util';
-import { escapeHtml } from './escape';
+import { escapeHtml, jsonForInlineScript } from './escape';
 
 export interface TextFormatOptions {
     showWhitespace?: boolean;
@@ -262,8 +262,8 @@ ${formatTextLines(lines, showWhitespace, isLongOutput && collapsible ? maxLines 
 
 <script>
 (function() {
-    var uniqueId = '${uniqueId}';
-    var originalText = ${JSON.stringify(formattedText)};
+    var uniqueId = ${jsonForInlineScript(uniqueId)};
+    var originalText = ${jsonForInlineScript(formattedText)};
     var lines = originalText.split('\\n');
     var isLongOutput = ${isLongOutput};
     var maxLines = ${maxLines};
@@ -275,6 +275,8 @@ ${formatTextLines(lines, showWhitespace, isLongOutput && collapsible ? maxLines 
     var toggleExpandBtn = document.getElementById('toggle-expand-' + uniqueId);
     var copyBtn = document.getElementById('copy-btn-' + uniqueId);
     var expandMsg = document.getElementById('expand-msg-' + uniqueId);
+    if (!content || content.dataset.zTextInit === '1') { return; }
+    content.dataset.zTextInit = '1';
     
     var state = {
         showWhitespace: ${showWhitespace},
@@ -296,16 +298,7 @@ ${formatTextLines(lines, showWhitespace, isLongOutput && collapsible ? maxLines 
         for (var i = 0; i < linesToShow.length; i++) {
             var line = lines[i];
             var lineNum = i + 1;
-            var formattedLine = line;
-            
-            if (showWs) {
-                // Visualize tabs
-                formattedLine = formattedLine.replace(/\\t/g, '<span class="ws-tab">→   </span>');
-                // Visualize multiple spaces (2 or more)
-                formattedLine = formattedLine.replace(/  /g, '<span class="ws-space">·</span> ');
-            }
-            
-            formattedLine = escapeHtml(line);
+            var formattedLine = escapeHtml(line);
             if (showWs) {
                 formattedLine = formattedLine.replace(/\\t/g, '<span class="ws-tab">→   </span>');
                 formattedLine = formattedLine.replace(/  /g, '<span class="ws-space">·</span> ');
