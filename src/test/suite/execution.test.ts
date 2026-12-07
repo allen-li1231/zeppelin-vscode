@@ -405,6 +405,55 @@ describe('ExecutionManager Test Suite', () => {
             // A new execution should have been created (old one was resolved)
             assert.ok(newExecution === undefined || newExecution !== oldExecution);
         });
+
+        it('skips a finished cell whose output already matches the server (no new execution)', () => {
+            const out = () => [new vscode.NotebookCellOutput([
+                vscode.NotebookCellOutputItem.text('<table>same</table>', 'text/html')
+            ])];
+            const cell = createMockCell({ id: 'para_skip', status: 'FINISHED' });
+            (cell as any).outputs = out();
+
+            let createCount = 0;
+            const origCreate = kernel._controller.createNotebookCellExecution;
+            kernel._controller.createNotebookCellExecution = (c: any) => { createCount++; return origCreate(c); };
+
+            const serverCell = new vscode.NotebookCellData(
+                vscode.NotebookCellKind.Code, '%python\\nx\\n', 'python'
+            );
+            serverCell.metadata = { id: 'para_skip', status: 'FINISHED' };
+            serverCell.outputs = out(); // identical bytes (deterministic rendering)
+
+            return manager.resumeExecutionStatus(cell as any, serverCell).then(() => {
+                // Unchanged terminal cell => no execution lifecycle at all.
+                assert.strictEqual(createCount, 0);
+            });
+        });
+
+        it('processes a finished cell when the server output changed', () => {
+            const cell = createMockCell({ id: 'para_chg', status: 'FINISHED' });
+            (cell as any).outputs = [new vscode.NotebookCellOutput([
+                vscode.NotebookCellOutputItem.text('<table>OLD</table>', 'text/html')
+            ])];
+            (cell.metadata as any).dateStarted = new Date().toISOString();
+            (cell.metadata as any).dateFinished = new Date().toISOString();
+
+            let createCount = 0;
+            const origCreate = kernel._controller.createNotebookCellExecution;
+            kernel._controller.createNotebookCellExecution = (c: any) => { createCount++; return origCreate(c); };
+
+            const serverCell = new vscode.NotebookCellData(
+                vscode.NotebookCellKind.Code, '%python\\nx\\n', 'python'
+            );
+            serverCell.metadata = { id: 'para_chg', status: 'FINISHED' };
+            serverCell.outputs = [new vscode.NotebookCellOutput([
+                vscode.NotebookCellOutputItem.text('<table>NEW</table>', 'text/html')
+            ])];
+
+            return manager.resumeExecutionStatus(cell as any, serverCell).then(() => {
+                // Genuine change => must apply it (execution created).
+                assert.strictEqual(createCount, 1);
+            });
+        });
     });
 
     // ── trackExecution ──────────────────────────────────────────────────────
