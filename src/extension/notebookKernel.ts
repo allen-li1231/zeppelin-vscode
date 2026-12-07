@@ -1825,7 +1825,8 @@ export class ZeppelinKernel
     public async autoDetectCellLanguage(cell: vscode.NotebookCell)
     {
         // Extract the full interpreter ID from the Magic command
-        let fullInterpreterId = parseCellInterpreter(cell, false);
+        // (return_full = true -> e.g. "spark.pyspark"; false -> root group "spark")
+        let fullInterpreterId = parseCellInterpreter(cell, true);
         if (fullInterpreterId === undefined)
         {
             return;
@@ -1843,7 +1844,7 @@ export class ZeppelinKernel
         let vscLang = interpreterMap.get(fullInterpreterId);
         if (vscLang === undefined)
         {
-            let rootInterpreterId = parseCellInterpreter(cell, true);
+            let rootInterpreterId = parseCellInterpreter(cell, false);
             if (rootInterpreterId !== undefined)
             {
                 vscLang = interpreterMap.get(rootInterpreterId);

@@ -1633,4 +1633,55 @@ describe('ZeppelinKernel Test Suite', () => {
             assert.deepStrictEqual(result, serverNote);
         });
     });
+
+    describe('autoDetectCellLanguage (grouped interpreters)', () => {
+
+        function withInterpreterCache(k: ZeppelinKernel) {
+            (k as any)._mapInterpreterCache = new Map<string, string>([
+                ['spark', 'scala'],
+                ['spark.pyspark', 'python'],
+                ['spark.sql', 'sql'],
+                ['spark.r', 'r'],
+            ]);
+        }
+
+        it('resolves a grouped sub-interpreter by its full id, not the group root', async () => {
+            kernel = new ZeppelinKernel(context);
+            withInterpreterCache(kernel);
+            const spy = vi.spyOn(vscode.languages, 'setTextDocumentLanguage');
+
+            const pyCell = createMockCell({ text: '%spark.pyspark\nprint(1)\n', languageId: 'scala' });
+            await kernel.autoDetectCellLanguage(pyCell as any);
+            assert.ok(
+                spy.mock.calls.some(c => c[1] === 'python'),
+                'expected %spark.pyspark to resolve to python'
+            );
+
+            spy.mockClear();
+            const sqlCell = createMockCell({ text: '%spark.sql\nselect 1\n', languageId: 'scala' });
+            await kernel.autoDetectCellLanguage(sqlCell as any);
+            assert.ok(
+                spy.mock.calls.some(c => c[1] === 'sql'),
+                'expected %spark.sql to resolve to sql'
+            );
+
+            spy.mockRestore();
+        });
+
+        it('falls back to the root group when the full id is unknown', async () => {
+            kernel = new ZeppelinKernel(context);
+            withInterpreterCache(kernel);
+            const spy = vi.spyOn(vscode.languages, 'setTextDocumentLanguage');
+
+            // %spark alone (no sub-interpreter) must still resolve to the group language
+            const scalaCell = createMockCell({ text: '%spark\nval x = 1\n', languageId: 'python' });
+            await kernel.autoDetectCellLanguage(scalaCell as any);
+            assert.ok(
+                spy.mock.calls.some(c => c[1] === 'scala'),
+                'expected %spark to resolve to scala via root fallback'
+            );
+
+            spy.mockRestore();
+        });
+    });
 });
