@@ -3,7 +3,7 @@ import { TextEncoder } from 'util';
 import { parseTableData, formatTableAsHTML } from './tableData';
 import {
     isSinglePySparkRow, parseSingleRowToTableData, isPySparkRowCollection,
-    parsePySparkRowCollection, isPythonSparkDataFrame, formatPySparkAsCards,
+    parsePySparkRowCollection, isPythonSparkDataFrame, parsePythonSparkDataFrame, formatPySparkAsCards,
     isDataFrameSchema, formatDataFrameSchemaAsCard,
 } from './pyspark';
 
@@ -59,7 +59,10 @@ export function formatTableOutputAsHtml(
     
     // Priority 3: Check if it's a Python Spark DataFrame table (.show())
     if (isPythonSparkDataFrame(data)) {
-        // Use card view for PySpark results (better for wide tables)
+        const dfTable = parsePythonSparkDataFrame(data);
+        if (dfTable) {
+            return formatTableAsHTML(dfTable, tableId);
+        }
         return formatPySparkAsCards(data);
     }
     

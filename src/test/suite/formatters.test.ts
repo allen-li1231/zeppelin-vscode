@@ -113,6 +113,20 @@ describe('isPythonSparkDataFrame (df.show() ascii table)', () => {
     it('rejects ordinary multi-line text', () => {
         expect(isPythonSparkDataFrame('line one\nline two\nline three')).toBe(false);
     });
+
+    it('renders df.show() as a real HTML table, not a card view', () => {
+        const longShow = [
+            '+---+----+',
+            '| id|name|',
+            '+---+----+',
+            '|  1|   a|',
+            '|  2|   b|',
+            '+---+----+',
+        ].join('\n');
+        const html = formatTableOutputAsHtml(longShow, 'df-1') ?? '';
+        expect(html).toContain('<table');
+        expect(html).toContain('name');
+    });
 });
 
 describe('formatTableOutputAsHtml', () => {
