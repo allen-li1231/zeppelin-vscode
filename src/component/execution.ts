@@ -239,10 +239,16 @@ export class ExecutionManager
         outputs: vscode.NotebookCellOutput | readonly vscode.NotebookCellOutput[]
     ): string | undefined {
         try {
-            const arr: readonly vscode.NotebookCellOutput[] = Array.isArray(outputs) ? outputs : [outputs as vscode.NotebookCellOutput];
+            const arr: readonly vscode.NotebookCellOutput[] 
+                = Array.isArray(outputs)
+                    ? outputs
+                    : [outputs as vscode.NotebookCellOutput];
             const decoder = new TextDecoder();
-            return arr.map(o =>
-                (o.items ?? []).map(it => it.mime + ':' + decoder.decode(it.data)).join('\u0001')
+            return arr.map((o: vscode.NotebookCellOutput) =>
+                (o.items ?? []).map(
+                    (it: vscode.NotebookCellOutputItem) => 
+                        it.mime + ':' + decoder.decode(it.data)
+                ).join('\u0001')
             ).join('\u0002');
         } catch (err) {
             logger.debug("_outputSignature failed", err);
