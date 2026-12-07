@@ -163,3 +163,17 @@ describe('formatTableOutput (NotebookCellOutputItem entrypoint)', () => {
         expect(item).toBeTruthy();
     });
 });
+
+describe('table script performance shape', () => {
+    // Guards the perf fix: cell actions must be handled by ONE delegated,
+    // idempotent listener — never one listener per cell (O(cells) on every
+    // re-render, which VS Code does on each poll tick).
+    it('uses a guarded delegated listener, not per-cell listeners', async () => {
+        const { TABLE_SCRIPT } = await import('../../common/formatters/assets');
+        expect(TABLE_SCRIPT).toContain("container.dataset.zCellInit");
+        expect(TABLE_SCRIPT).toContain("container.addEventListener('click'");
+        // no eager per-cell listener attachment
+        expect(TABLE_SCRIPT).not.toContain('forEach(function(cell)');
+        expect(TABLE_SCRIPT).not.toMatch(/querySelectorAll\('\.format-sql-btn'\)/);
+    });
+});
