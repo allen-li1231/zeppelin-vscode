@@ -191,3 +191,29 @@ describe('table script performance shape', () => {
         expect(TABLE_SCRIPT).not.toMatch(/querySelectorAll\('\.format-sql-btn'\)/);
     });
 });
+
+describe('deterministic output rendering', () => {
+    it.each([
+        ['tab-separated table', 'a\tb\nc\td', 'zeppelin-table-'],
+        ['df.show() table', '+---+\n| id|\n+---+\n|  1|\n+---+', 'zeppelin-table-'],
+        ['schema card', 'DataFrame[id: int, name: string]', ''],
+        ['single Row card', 'Row(id=1)', ''],
+        ['Row collection cards', '[Row(id=1), Row(id=2)]', ''],
+    ])('renders byte-identical HTML for the same %s', (_, data, prefix) => {
+        const html = formatTableOutputAsHtml(data, 'paragraph-0');
+        expect(html).toContain(`id="${prefix}paragraph-0"`);
+        if (prefix === 'zeppelin-table-') {
+            expect(html).toContain('download="zeppelin_data.csv"');
+        }
+        expect(formatTableOutputAsHtml(data, 'paragraph-0')).toBe(html);
+        expect(formatTableOutputAsHtml(data, 'paragraph-1')).toContain(`id="${prefix}paragraph-1"`);
+    });
+
+    it('renders byte-identical enhanced text with its paragraph ID', () => {
+        const options = { outputId: 'paragraph-text' };
+        const text = 'hello\nworld';
+        const first = formatTextOutput(text, options);
+        expect(new TextDecoder().decode(first.data)).toContain('id="paragraph-text"');
+        expect(formatTextOutput(text, options).data).toEqual(first.data);
+    });
+});

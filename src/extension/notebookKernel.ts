@@ -746,7 +746,7 @@ export class ZeppelinKernel
 
         let paragraphResult = <ParagraphResult> res?.data.body;
 
-        let cellOutput = parseParagraphResultToCellOutput(paragraphResult);
+        let cellOutput = parseParagraphResultToCellOutput(paragraphResult, undefined, cell.metadata.id ?? '');
         await this.pollUpdateCellMetadata(
             cell, {results: paragraphResult}
         );

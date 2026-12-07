@@ -98,7 +98,7 @@ export function formatTableAsHTML(tableData: TableData, tableId: string = 'table
     
 
     // Generate unique ID for this table
-    const uniqueId = `zeppelin-table-${tableId}-${Date.now()}`;
+    const uniqueId = `zeppelin-table-${tableId}`;
 
     // Pre-generate CSV content for embedding
     const csvContent = generateCSV(headers, rows);
@@ -107,9 +107,7 @@ export function formatTableAsHTML(tableData: TableData, tableId: string = 'table
     const csvBase64 = Buffer.from(csvWithBom, 'utf-8').toString('base64');
     const dataUrl = `data:text/csv;charset=utf-8;base64,${csvBase64}`;
     
-    // Generate filename
-    const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-    const filename = `zeppelin_data_${timestamp}.csv`;
+    const filename = 'zeppelin_data.csv';
 
     // Build HTML with embedded CSS and JavaScript
     let html = `

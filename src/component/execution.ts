@@ -430,7 +430,7 @@ export class ExecutionManager
             try
             {
                 const cellOutput = parseParagraphResultToCellOutput(
-                    paragraph.results, pbText
+                    paragraph.results, pbText, execution.cell.metadata?.id ?? ''
                 );
 
                 // need to explicitly call clearOutput

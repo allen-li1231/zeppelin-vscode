@@ -42,7 +42,7 @@ export function formatTableOutputAsHtml(
         // Wrap in array format so it uses the same card view
         const singleRowData = parseSingleRowToTableData(data);
         if (singleRowData) {
-            return formatPySparkAsCards(data, singleRowData);
+            return formatPySparkAsCards(data, singleRowData, tableId);
         }
         return null;
     }
@@ -52,7 +52,7 @@ export function formatTableOutputAsHtml(
         const tableData = parsePySparkRowCollection(data);
         if (tableData) {
             // Use card view for Row collections
-            return formatPySparkAsCards(data, tableData);
+            return formatPySparkAsCards(data, tableData, tableId);
         }
         return null;
     }
@@ -63,13 +63,13 @@ export function formatTableOutputAsHtml(
         if (dfTable) {
             return formatTableAsHTML(dfTable, tableId);
         }
-        return formatPySparkAsCards(data);
+        return formatPySparkAsCards(data, undefined, tableId);
     }
     
     // Priority 4: Check if it's a DataFrame schema (print(df))
     if (isDataFrameSchema(data)) {
         // Use compact card for schema display
-        return formatDataFrameSchemaAsCard(data);
+        return formatDataFrameSchemaAsCard(data, tableId);
     }
     
     // Priority 5: Standard table format for tab-separated data

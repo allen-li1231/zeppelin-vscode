@@ -74,14 +74,14 @@ export function parseDataFrameSchema(data: string): TableData | null {
 /**
  * Format DataFrame schema using the same card-based UI as PySpark tables
  */
-export function formatDataFrameSchemaAsCard(data: string): string | null {
+export function formatDataFrameSchemaAsCard(data: string, outputId: string = 'df-schema'): string | null {
     const tableData = parseDataFrameSchema(data);
     if (!tableData) {
         return null;
     }
 
     const { headers, rows } = tableData;
-    const uniqueId = `df-schema-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+    const uniqueId = outputId;
     
     // Create individual cards for each column (similar to data rows)
     const columnCards = rows.map(([colName, colType], idx) => {
@@ -205,7 +205,7 @@ export function formatPySparkRowSimple(data: string): string | null {
     
     if (fields.length === 0) return null;
     
-    const uniqueId = `row-simple-${Date.now()}`;
+    const uniqueId = 'row-simple';
     
     // Create simple list of key-value pairs
     const fieldsList = fields.map(([key, value]) => {
@@ -561,14 +561,16 @@ export function parsePythonSparkDataFrame(data: string): TableData | null {
 /**
  * Format Python Spark DataFrame as expandable card view (better for wide tables)
  */
-export function formatPySparkAsCards(data: string, preComputedTableData?: TableData): string | null {
+export function formatPySparkAsCards(
+    data: string, preComputedTableData?: TableData, outputId: string = 'pyspark-cards'
+): string | null {
     const tableData = preComputedTableData || parsePythonSparkDataFrame(data);
     if (!tableData) {
         return null;
     }
 
     const { headers, rows } = tableData;
-    const uniqueId = `pyspark-cards-${Date.now()}`;
+    const uniqueId = outputId;
     
     // Check if this is a Row collection that was truncated
     const isRowCollection = isPySparkRowCollection(data);

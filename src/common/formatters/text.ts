@@ -3,6 +3,7 @@ import { TextEncoder } from 'util';
 import { escapeHtml, jsonForInlineScript } from './escape';
 
 export interface TextFormatOptions {
+    outputId?: string;
     showWhitespace?: boolean;
     maxLines?: number;
     collapsible?: boolean;
@@ -17,6 +18,7 @@ export function formatTextOutput(
     options: TextFormatOptions = {}
 ): vscode.NotebookCellOutputItem {
     const {
+        outputId,
         showWhitespace = false,  // Changed default to false for cleaner initial view
         maxLines = 50,
         collapsible = true,
@@ -31,7 +33,7 @@ export function formatTextOutput(
 
     const lines = formattedText.split('\n');
     const isLongOutput = lines.length > maxLines;
-    const uniqueId = `text-output-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+    const uniqueId = outputId ?? 'text-output';
 
     // Generate HTML with whitespace visualization
     const html = `

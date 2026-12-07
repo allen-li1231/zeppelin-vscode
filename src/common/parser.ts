@@ -50,7 +50,7 @@ export function parseParagraphToCellData(
 
     let cell = new vscode.NotebookCellData(kind, text, lang);
     if (paragraph.results) {
-        let cellOutputs = parseParagraphResultToCellOutput(paragraph.results);
+        let cellOutputs = parseParagraphResultToCellOutput(paragraph.results, undefined, paragraph.id ?? '');
         cell.outputs = [new vscode.NotebookCellOutput(cellOutputs)];
     }
     // insert notebook id into metadata so we can get sufficient information to call api
@@ -60,13 +60,15 @@ export function parseParagraphToCellData(
 }
 
 export function parseParagraphResultToCellOutput(
-    results: ParagraphResult, progressbarText?: string
+    results: ParagraphResult, progressbarText?: string, paragraphId: string = ''
 ) {
     let outputs: vscode.NotebookCellOutputItem[] = [];
 
     let encoder = new TextEncoder();
     let textOutput = '', htmlOutput = '', errorOutput = '';
     let imageOutputs: Uint8Array[] = [];
+    // IDs are embedded in both HTML attributes and quoted card handlers.
+    paragraphId = encodeURIComponent(paragraphId).replace(/'/g, '%27');
     let msgIndex = 0;
     for (let msg of results.msg ?? []) {
         if (msg.type === 'HTML') {
@@ -83,8 +85,9 @@ export function parseParagraphResultToCellOutput(
             // Upgrade recognized structured results (tab-separated tables,
             // PySpark DataFrames/Rows, DataFrame schemas) to rendered HTML.
             // Anything unrecognized falls back to plain text unchanged.
+            const outputId = `${paragraphId}-${msgIndex}`;
             let structuredHtml = renderStructuredResultAsHtml(
-                msg.type, msg.data, `table-${msgIndex}`
+                msg.type, msg.data, outputId
             );
             if (structuredHtml) {
                 htmlOutput += structuredHtml;
@@ -132,7 +135,7 @@ export function parseParagraphResultToCellOutput(
         // (multi-line / long / tabular-looking), but keep the simple text/plain
         // item while a progress bar is live so progress updates stay readable.
         if (!progressbarText && shouldUseEnhancedTextFormat(textOutput)) {
-            outputs.push(formatTextOutput(textOutput));
+            outputs.push(formatTextOutput(textOutput, { outputId: `${paragraphId}-text` }));
         }
         else {
             outputs.push(
